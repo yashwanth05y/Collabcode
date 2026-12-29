@@ -324,7 +324,7 @@ export default function Home() {
             <div className="feature-item animate-slide-up" style={{ animationDelay: '0.2s' }}>
               <div className="feature-icon"><Code size={20} /></div>
               <div className="feature-text">
-                <h4>40+ Languages</h4>
+                <h4>Multi-Language Support</h4>
                 <p>Sandboxed in-browser execution</p>
               </div>
             </div>
