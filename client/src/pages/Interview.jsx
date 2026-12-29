@@ -11,6 +11,7 @@ import OutputTerminal from '../components/Terminal/OutputTerminal';
 import ChatPanel from '../components/Chat/ChatPanel';
 import HistoryModal from '../components/History/HistoryModal';
 import LiveKitVideoPanel from '../components/Video/LiveKitVideoPanel';
+import IncomingCallBanner, { useIncomingCall } from '../components/Video/IncomingCallBanner';
 import EditQuestionModal, { PRESET_PROBLEMS } from '../components/Interview/EditQuestionModal';
 import { BACKEND_URL } from '../config';
 
@@ -77,6 +78,13 @@ export default function Interview() {
   });
   const securityRef = useRef(security);
   securityRef.current = security;
+
+  const { incomingCall, declineCall, clearIncomingCall } = useIncomingCall({
+    roomId,
+    username: role ? `${username} (${role})` : username,
+    isCallActive,
+    enabled: !!role
+  });
 
   // ── Browser monitors (activated only when secure mode is ON and candidate) ─
   const browser = useBrowserMonitors({
@@ -233,7 +241,7 @@ export default function Interview() {
       });
     } catch (err) {
       console.error(err);
-      alert('Failed to generate AI evaluation.');
+      alert(err.response?.data?.error || 'Failed to generate AI evaluation.');
     } finally {
       setIsEvaluating(false);
     }
@@ -546,6 +554,16 @@ export default function Interview() {
         <ChatPanel roomId={roomId} username={username} />
       </div>
 
+      {/* ── Incoming Call Notification Banner ── */}
+      <IncomingCallBanner
+        incomingCall={incomingCall}
+        onAccept={() => {
+          clearIncomingCall();
+          setIsCallActive(true);
+        }}
+        onDecline={declineCall}
+      />
+
       {/* ── Live Video & Audio Call Panel ── */}
       {isCallActive && (
         <LiveKitVideoPanel
@@ -563,7 +581,7 @@ export default function Interview() {
             <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
               <Zap size={48} color="var(--accent-secondary)" style={{ margin: '0 auto 1rem auto' }} />
               <h2 className="gradient-text" style={{ fontSize: '2.5rem' }}>AI Technical Evaluation</h2>
-              <p style={{ color: 'var(--text-secondary)' }}>Powered by Gemini 1.5</p>
+              <p style={{ color: 'var(--text-secondary)' }}>Powered by Gemini AI</p>
             </div>
             {isEvaluating ? (
               <div style={{ textAlign: 'center', padding: '2rem' }}>

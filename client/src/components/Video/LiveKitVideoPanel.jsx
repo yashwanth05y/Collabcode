@@ -35,17 +35,41 @@ export default function LiveKitVideoPanel({
   const [remoteVideoEnabled, setRemoteVideoEnabled] = useState(true);
   const [remoteAudioEnabled, setRemoteAudioEnabled] = useState(true);
   const [isPeerConnected, setIsPeerConnected] = useState(false);
+  const [remoteStreamTick, setRemoteStreamTick] = useState(0);
+  const [callNotice, setCallNotice] = useState('');
 
   // Refs for media elements & WebRTC
   const localVideoRef = useRef(null);
   const remoteVideoRef = useRef(null);
+  const remoteAudioRef = useRef(null);
   const screenVideoRef = useRef(null);
 
   const mediaStreamRef = useRef(null);
+  const remoteStreamRef = useRef(null);
   const screenStreamRef = useRef(null);
   const peerConnectionRef = useRef(null);
   const socketRef = useRef(null);
+  const remotePeerRef = useRef(null);
   const candidateQueueRef = useRef([]);
+  const videoEnabledRef = useRef(videoEnabled);
+  const micEnabledRef = useRef(micEnabled);
+  videoEnabledRef.current = videoEnabled;
+  micEnabledRef.current = micEnabled;
+
+  // Bind local & remote media streams whenever video/audio elements mount or update
+  useEffect(() => {
+    if (localVideoRef.current && mediaStreamRef.current) {
+      localVideoRef.current.srcObject = mediaStreamRef.current;
+    }
+    if (remoteVideoRef.current && remoteStreamRef.current) {
+      remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      remoteVideoRef.current.play().catch(() => {});
+    }
+    if (remoteAudioRef.current && remoteStreamRef.current) {
+      remoteAudioRef.current.srcObject = remoteStreamRef.current;
+      remoteAudioRef.current.play().catch(() => {});
+    }
+  }, [isPeerConnected, remoteVideoEnabled, videoEnabled, isMinimized, remoteStreamTick]);
 
   // Initialize Media and WebRTC Call
   useEffect(() => {
@@ -121,11 +145,25 @@ export default function LiveKitVideoPanel({
           // Handle incoming remote tracks (Candidate or Interviewer)
           pc.ontrack = (event) => {
             console.log('[WebRTC] Received remote stream track:', event.track.kind);
-            const [stream] = event.streams;
-            if (remoteVideoRef.current && stream) {
+            let stream = event.streams && event.streams[0];
+            if (!stream) {
+              if (!remoteStreamRef.current) {
+                remoteStreamRef.current = new MediaStream();
+              }
+              remoteStreamRef.current.addTrack(event.track);
+              stream = remoteStreamRef.current;
+            } else {
+              remoteStreamRef.current = stream;
+            }
+            if (remoteVideoRef.current) {
               remoteVideoRef.current.srcObject = stream;
             }
+            if (remoteAudioRef.current) {
+              remoteAudioRef.current.srcObject = stream;
+            }
+            setRemoteStreamTick(t => t + 1);
             setIsPeerConnected(true);
+            setCallNotice('');
           };
 
           // Handle ICE candidate generation
@@ -153,7 +191,11 @@ export default function LiveKitVideoPanel({
         // Socket Event: New peer joined the call room
         socket.on('peer-joined-call', async (peerData) => {
           console.log('[WebRTC] Peer joined call:', peerData);
+          remotePeerRef.current = peerData;
           setRemotePeer(peerData);
+          if (typeof peerData.videoEnabled === 'boolean') setRemoteVideoEnabled(peerData.videoEnabled);
+          if (typeof peerData.micEnabled === 'boolean') setRemoteAudioEnabled(peerData.micEnabled);
+          setCallNotice('');
 
           const pc = createPeerConnection(peerData.socketId);
 
@@ -164,7 +206,9 @@ export default function LiveKitVideoPanel({
               to: peerData.socketId,
               offer,
               username,
-              role
+              role,
+              videoEnabled: videoEnabledRef.current,
+              micEnabled: micEnabledRef.current
             });
           } catch (err) {
             console.error('[WebRTC] Error creating offer:', err);
@@ -172,9 +216,14 @@ export default function LiveKitVideoPanel({
         });
 
         // Socket Event: Received offer from existing peer
-        socket.on('webrtc-offer', async ({ from, offer, username: peerName, role: peerRole }) => {
+        socket.on('webrtc-offer', async ({ from, offer, username: peerName, role: peerRole, videoEnabled: peerVid, micEnabled: peerMic }) => {
           console.log('[WebRTC] Received offer from:', peerName, peerRole);
-          setRemotePeer({ socketId: from, username: peerName, role: peerRole });
+          const peerInfo = { socketId: from, username: peerName, role: peerRole };
+          remotePeerRef.current = peerInfo;
+          setRemotePeer(peerInfo);
+          if (typeof peerVid === 'boolean') setRemoteVideoEnabled(peerVid);
+          if (typeof peerMic === 'boolean') setRemoteAudioEnabled(peerMic);
+          setCallNotice('');
 
           const pc = createPeerConnection(from);
 
@@ -192,7 +241,9 @@ export default function LiveKitVideoPanel({
 
             socket.emit('webrtc-answer', {
               to: from,
-              answer
+              answer,
+              videoEnabled: videoEnabledRef.current,
+              micEnabled: micEnabledRef.current
             });
           } catch (err) {
             console.error('[WebRTC] Error handling offer:', err);
@@ -200,8 +251,10 @@ export default function LiveKitVideoPanel({
         });
 
         // Socket Event: Received answer to our offer
-        socket.on('webrtc-answer', async ({ from, answer }) => {
+        socket.on('webrtc-answer', async ({ from, answer, videoEnabled: peerVid, micEnabled: peerMic }) => {
           console.log('[WebRTC] Received answer from:', from);
+          if (typeof peerVid === 'boolean') setRemoteVideoEnabled(peerVid);
+          if (typeof peerMic === 'boolean') setRemoteAudioEnabled(peerMic);
           const pc = peerConnectionRef.current;
           if (pc) {
             try {
@@ -237,19 +290,41 @@ export default function LiveKitVideoPanel({
           if (trackType === 'audio') setRemoteAudioEnabled(enabled);
         });
 
+        // Socket Event: Peer declined call
+        socket.on('call-declined', ({ username: decliner }) => {
+          setCallNotice(`${decliner || 'Participant'} declined the call.`);
+        });
+
         // Socket Event: Peer left call
         socket.on('peer-left-call', () => {
           console.log('[WebRTC] Remote peer left call');
+          remotePeerRef.current = null;
+          remoteStreamRef.current = null;
           setRemotePeer(null);
           setIsPeerConnected(false);
+          setRemoteVideoEnabled(true);
+          setRemoteAudioEnabled(true);
+          if (peerConnectionRef.current) {
+            peerConnectionRef.current.close();
+            peerConnectionRef.current = null;
+          }
           if (remoteVideoRef.current) {
             remoteVideoRef.current.srcObject = null;
+          }
+          if (remoteAudioRef.current) {
+            remoteAudioRef.current.srcObject = null;
           }
         });
 
         // Join the video call signaling room once connected
         const joinCallRoom = () => {
-          socket.emit('join-video-call', { roomId, username, role });
+          socket.emit('join-video-call', {
+            roomId,
+            username,
+            role,
+            videoEnabled: videoEnabledRef.current,
+            micEnabled: micEnabledRef.current
+          });
         };
         socket.on('connect', joinCallRoom);
         if (socket.connected) joinCallRoom();
@@ -322,6 +397,18 @@ export default function LiveKitVideoPanel({
           mediaStreamRef.current.addTrack(newTrack);
           if (peerConnectionRef.current) {
             peerConnectionRef.current.addTrack(newTrack, mediaStreamRef.current);
+            if (remotePeerRef.current?.socketId && socketRef.current) {
+              const offer = await peerConnectionRef.current.createOffer();
+              await peerConnectionRef.current.setLocalDescription(offer);
+              socketRef.current.emit('webrtc-offer', {
+                to: remotePeerRef.current.socketId,
+                offer,
+                username,
+                role,
+                videoEnabled: true,
+                micEnabled: micEnabledRef.current
+              });
+            }
           }
           if (localVideoRef.current) {
             localVideoRef.current.srcObject = mediaStreamRef.current;
@@ -406,6 +493,7 @@ export default function LiveKitVideoPanel({
           animation: 'slideUp 0.2s ease-out'
         }}
       >
+        <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: 'none' }} />
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
           <div style={{ 
             width: '10px', 
@@ -494,6 +582,7 @@ export default function LiveKitVideoPanel({
       }}
     >
       {/* ── Top Header Bar ─────────────────────────────────────────── */}
+      <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: 'none' }} />
       <div 
         style={{
           padding: '0.85rem 1.25rem',
@@ -539,7 +628,7 @@ export default function LiveKitVideoPanel({
               }}></span>
               {isPeerConnected 
                 ? `Connected with ${remotePeer?.username || 'Peer'}`
-                : `Waiting for ${isInterviewer ? 'Candidate' : 'Interviewer'} to join...`
+                : (callNotice || `Calling & waiting for ${isInterviewer ? 'Candidate' : 'Peer'} to pick up...`)
               }
             </div>
           </div>
@@ -708,6 +797,7 @@ export default function LiveKitVideoPanel({
                   ref={remoteVideoRef}
                   autoPlay 
                   playsInline 
+                  muted
                   style={{
                     width: '100%',
                     height: '100%',

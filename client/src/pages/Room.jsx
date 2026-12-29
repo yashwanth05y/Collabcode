@@ -7,6 +7,7 @@ import OutputTerminal from '../components/Terminal/OutputTerminal';
 import ChatPanel from '../components/Chat/ChatPanel';
 import HistoryModal from '../components/History/HistoryModal';
 import LiveKitVideoPanel from '../components/Video/LiveKitVideoPanel';
+import IncomingCallBanner, { useIncomingCall } from '../components/Video/IncomingCallBanner';
 import { BACKEND_URL } from '../config';
 
 const LANGUAGES = {
@@ -31,6 +32,12 @@ export default function Room() {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isCallActive, setIsCallActive] = useState(false);
+
+  const { incomingCall, declineCall, clearIncomingCall } = useIncomingCall({
+    roomId,
+    username,
+    isCallActive
+  });
 
   const handleRunCode = async () => {
     if (!editorRef.current) return;
@@ -197,6 +204,16 @@ export default function Room() {
       <div style={{ width: '300px', flexShrink: 0 }}>
         <ChatPanel roomId={roomId} username={username} />
       </div>
+
+      {/* Incoming Call Notification Banner */}
+      <IncomingCallBanner
+        incomingCall={incomingCall}
+        onAccept={() => {
+          clearIncomingCall();
+          setIsCallActive(true);
+        }}
+        onDecline={declineCall}
+      />
 
       {/* Live Video & Audio Call Panel */}
       {isCallActive && (

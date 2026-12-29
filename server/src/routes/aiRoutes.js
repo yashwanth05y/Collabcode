@@ -2,9 +2,41 @@ const express = require('express');
 const router = express.Router();
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 
+function parseEvaluationJson(rawText) {
+  let text = (rawText || '').trim();
+  if (text.startsWith('```json')) {
+    text = text.replace(/^```json/, '').replace(/```$/, '').trim();
+  } else if (text.startsWith('```')) {
+    text = text.replace(/^```/, '').replace(/```$/, '').trim();
+  }
+
+  try {
+    return JSON.parse(text);
+  } catch {
+    const match = text.match(/\{[\s\S]*\}/);
+    if (match) {
+      return JSON.parse(match[0]);
+    }
+    throw new Error('AI response was not valid JSON');
+  }
+}
+
 router.post('/evaluate', async (req, res) => {
   try {
     const { source_code, language, problem_statement } = req.body;
+
+    if (!source_code || !String(source_code).trim()) {
+      return res.json({
+        report: {
+          correctness: 'No code submitted',
+          timeComplexity: 'N/A',
+          spaceComplexity: 'N/A',
+          readability: 'N/A',
+          feedback: 'The editor was empty when submitted. Write a solution before submitting for AI evaluation.',
+          score: 0
+        }
+      });
+    }
 
     // Check for API Key securely
     if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'your_gemini_api_key_here') {
@@ -21,48 +53,67 @@ router.post('/evaluate', async (req, res) => {
     }
 
     const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    // Use gemini-1.5-flash since it is fast and efficient for code analysis
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    const candidateModels = [...new Set([
+      process.env.GEMINI_MODEL,
+      'gemini-2.5-flash',
+      'gemini-flash-latest',
+      'gemini-3.8-flash'
+    ].filter(Boolean))];
 
     const prompt = `
-      You are an expert technical interviewer evaluating a candidate's code.
-      
-      Problem Statement:
-      ${problem_statement}
-      
-      Candidate's Code (${language}):
-      \`\`\`${language}
-      ${source_code}
-      \`\`\`
-      
-      Provide a rigorous evaluation of the candidate's solution.
-      Respond strictly in the following JSON format without formatting blocks or markdown wrapping (just the pure valid JSON string):
-      {
-        "correctness": "Brief summary of functional correctness",
-        "timeComplexity": "Analyzed Big O time complexity",
-        "spaceComplexity": "Analyzed Big O space complexity",
-        "readability": "Comments on clean code, naming conventions, etc.",
-        "feedback": "2-3 sentences of constructive actionable feedback",
-        "score": Integer score out of 10
-      }
-    `;
+You are an expert technical interviewer evaluating a candidate's code.
 
-    const result = await model.generateContent(prompt);
-    let outputText = result.response.text().trim();
-    
-    // Clean up potential markdown blocks if the AI still included them
-    if (outputText.startsWith('\`\`\`json')) {
-      outputText = outputText.replace(/^\`\`\`json/, '').replace(/\`\`\`$/, '').trim();
-    } else if (outputText.startsWith('\`\`\`')) {
-      outputText = outputText.replace(/^\`\`\`/, '').replace(/\`\`\`$/, '').trim();
+Problem Statement:
+${problem_statement || 'General Coding Problem'}
+
+Candidate's Code (${language || 'Unknown'}):
+\`\`\`
+${source_code}
+\`\`\`
+
+Provide a rigorous evaluation of the candidate's solution.
+Respond strictly as a pure JSON object with these exact keys:
+{
+  "correctness": "Brief summary of functional correctness and edge cases",
+  "timeComplexity": "Analyzed Big O time complexity",
+  "spaceComplexity": "Analyzed Big O space complexity",
+  "readability": "Comments on clean code, naming conventions, and structure",
+  "feedback": "2-3 sentences of constructive actionable feedback",
+  "score": 8
+}
+Where "score" is an integer from 0 to 10.
+`;
+
+    let lastErr = null;
+    for (const modelName of candidateModels) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          generationConfig: { responseMimeType: 'application/json' }
+        });
+        const result = await model.generateContent(prompt);
+        const outputText = result.response.text();
+        const reportData = parseEvaluationJson(outputText);
+        return res.json({
+          report: {
+            correctness: reportData.correctness || 'Evaluated',
+            timeComplexity: reportData.timeComplexity || 'N/A',
+            spaceComplexity: reportData.spaceComplexity || 'N/A',
+            readability: reportData.readability || 'N/A',
+            feedback: reportData.feedback || 'Evaluation completed.',
+            score: Number.isFinite(Number(reportData.score)) ? Number(reportData.score) : 0
+          }
+        });
+      } catch (err) {
+        lastErr = err;
+        console.warn(`Gemini model ${modelName} failed:`, err.status || err.message);
+      }
     }
 
-    const reportData = JSON.parse(outputText);
-    
-    res.json({ report: reportData });
+    throw lastErr || new Error('No Gemini model succeeded');
   } catch (err) {
-    console.error('Gemini API Error:', err);
-    res.status(500).json({ error: 'Failed to generate AI evaluation report' });
+    console.error('Gemini API Error:', err.message || err);
+    res.status(500).json({ error: 'Failed to generate AI evaluation report: ' + (err.message || 'Unknown error') });
   }
 });
 

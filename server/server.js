@@ -72,10 +72,11 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'Platform is running perfectly!' });
 });
 
-// In-memory room state for questions, locks, and secure mode
+// In-memory room state for questions, locks, secure mode, and active video calls
 const roomQuestions = new Map();
 const roomLocks = new Map();
 const roomSecureModes = new Map();
+const roomCalls = new Map(); // roomId -> Map<socketId, { socketId, username, role }>
 
 // Socket.io standard connection handling for Custom Events (Presence, Chat)
 io.on('connection', (socket) => {
@@ -95,6 +96,18 @@ io.on('connection', (socket) => {
     }
     if (roomSecureModes.has(roomId)) {
       socket.emit('secure-mode-changed', roomSecureModes.get(roomId));
+    }
+    const activeCallers = roomCalls.get(roomId);
+    if (activeCallers && activeCallers.size > 0) {
+      const firstCaller = activeCallers.values().next().value;
+      if (firstCaller && firstCaller.socketId !== socket.id) {
+        socket.emit('incoming-call', {
+          callerSocketId: firstCaller.socketId,
+          callerName: firstCaller.username,
+          callerRole: firstCaller.role,
+          roomId
+        });
+      }
     }
 
     // Broadcast to others in the room
@@ -147,32 +160,56 @@ io.on('connection', (socket) => {
   });
 
   // ── WebRTC Video Call Signaling Handlers ───────────────────────
-  socket.on('join-video-call', ({ roomId, username, role }) => {
+  socket.on('join-video-call', ({ roomId, username, role, videoEnabled = true, micEnabled = true }) => {
     socket.join(`call-${roomId}`);
-    socket.data = { ...socket.data, roomId, username, role };
+    socket.data = { ...socket.data, roomId, username, role, inCall: true };
+    if (!roomCalls.has(roomId)) {
+      roomCalls.set(roomId, new Map());
+    }
+    roomCalls.get(roomId).set(socket.id, { socketId: socket.id, username, role });
     console.log(`[VideoCall] ${username} (${role}) joined call room: ${roomId}`);
 
     // Notify other peers already in the call room
     socket.to(`call-${roomId}`).emit('peer-joined-call', {
       socketId: socket.id,
       username,
-      role
+      role,
+      videoEnabled,
+      micEnabled
+    });
+
+    // Notify everyone in the room (presence) so the other user gets an incoming call prompt to pick up
+    socket.to(`presence-${roomId}`).emit('incoming-call', {
+      callerSocketId: socket.id,
+      callerName: username,
+      callerRole: role,
+      roomId
     });
   });
 
-  socket.on('webrtc-offer', ({ to, offer, username, role }) => {
+  socket.on('decline-call', ({ callerSocketId, username }) => {
+    if (callerSocketId) {
+      io.to(callerSocketId).emit('call-declined', { username: username || 'Participant' });
+    }
+  });
+
+  socket.on('webrtc-offer', ({ to, offer, username, role, videoEnabled = true, micEnabled = true }) => {
     io.to(to).emit('webrtc-offer', {
       from: socket.id,
       offer,
       username,
-      role
+      role,
+      videoEnabled,
+      micEnabled
     });
   });
 
-  socket.on('webrtc-answer', ({ to, answer }) => {
+  socket.on('webrtc-answer', ({ to, answer, videoEnabled = true, micEnabled = true }) => {
     io.to(to).emit('webrtc-answer', {
       from: socket.id,
-      answer
+      answer,
+      videoEnabled,
+      micEnabled
     });
   });
 
@@ -191,14 +228,29 @@ io.on('connection', (socket) => {
     });
   });
 
+  const cleanupCallParticipant = (roomId) => {
+    if (!roomId) return;
+    const callers = roomCalls.get(roomId);
+    if (callers) {
+      callers.delete(socket.id);
+      if (callers.size === 0) {
+        roomCalls.delete(roomId);
+        socket.to(`presence-${roomId}`).emit('call-ended', { roomId });
+      }
+    }
+  };
+
   socket.on('leave-video-call', ({ roomId }) => {
     socket.leave(`call-${roomId}`);
+    if (socket.data) socket.data.inCall = false;
+    cleanupCallParticipant(roomId);
     socket.to(`call-${roomId}`).emit('peer-left-call', { socketId: socket.id });
   });
 
   socket.on('disconnect', () => {
     console.log('Client disconnected:', socket.id);
-    if (socket.data?.roomId) {
+    if (socket.data?.inCall && socket.data?.roomId) {
+      cleanupCallParticipant(socket.data.roomId);
       socket.to(`call-${socket.data.roomId}`).emit('peer-left-call', { socketId: socket.id });
     }
   });
