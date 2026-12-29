@@ -19,7 +19,7 @@ const SEVERITY_COLOR = {
 export default function SecurityDashboard({
   interviewId, events, liveParticipants,
   violationScore, isSessionLocked,
-  onUnlock, onClose,
+  onUnlock, onDisableSecurity, onClose,
   settings
 }) {
   const [activeTab, setActiveTab] = useState('overview');
@@ -70,9 +70,26 @@ export default function SecurityDashboard({
               </p>
             </div>
           </div>
-          <button onClick={onClose} style={{ color: 'var(--text-tertiary)', display: 'flex', padding: '0.25rem' }}>
-            <X size={20} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            {onDisableSecurity && (
+              <button
+                onClick={onDisableSecurity}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: '0.4rem',
+                  padding: '0.45rem 0.85rem', borderRadius: '8px',
+                  background: 'rgba(239, 68, 68, 0.15)',
+                  border: '1px solid rgba(239, 68, 68, 0.4)',
+                  color: '#F87171', fontSize: '0.8rem', fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                <ShieldOff size={15} /> Disable Secure Mode
+              </button>
+            )}
+            <button onClick={onClose} style={{ color: 'var(--text-tertiary)', display: 'flex', padding: '0.25rem' }}>
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         {/* Tabs */}

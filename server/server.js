@@ -135,8 +135,15 @@ io.on('connection', (socket) => {
   });
 
   socket.on('secure-mode-changed', ({ roomId, enabled, settings }) => {
-    roomSecureModes.set(roomId, { enabled, settings });
-    socket.to(`presence-${roomId}`).emit('secure-mode-changed', { enabled, settings });
+    if (enabled) {
+      roomSecureModes.set(roomId, { enabled: true, settings });
+    } else {
+      roomSecureModes.delete(roomId);
+    }
+    socket.to(`presence-${roomId}`).emit('secure-mode-changed', {
+      enabled: !!enabled,
+      settings: enabled ? settings : null
+    });
   });
 
   // ── WebRTC Video Call Signaling Handlers ───────────────────────

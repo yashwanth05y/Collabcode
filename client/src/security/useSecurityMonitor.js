@@ -52,6 +52,18 @@ export function useSecurityMonitor({ interviewId, username, role, enabled }) {
     }
   }, [interviewId, username, role]);
 
+  // ── Reset local security state when disabled ────────────────────────────────
+  useEffect(() => {
+    if (!enabled) {
+      setSessionId(null);
+      setSettings(null);
+      setIsConnected(false);
+      setIsLocked(false);
+      setViolationScore(0);
+      sessionRef.current = null;
+    }
+  }, [enabled]);
+
   // ── Connect socket ───────────────────────────────────────────────────────────
   useEffect(() => {
     if (!enabled || !sessionId || !interviewId) return;

@@ -139,9 +139,19 @@ export default function Interview() {
       }
     });
     socket.on('secure-mode-changed', async ({ enabled, settings }) => {
-      if (enabled && role === 'candidate') {
+      if (role !== 'candidate') return;
+      if (enabled) {
         const sid = await securityRef.current.startSession(settings || {});
         if (sid) setSecureMode(true);
+      } else {
+        setSecureMode(false);
+        setPendingToast(null);
+        setShowViolationWarn(false);
+        setLastWarningScore(0);
+        securityRef.current.setIsLocked(false);
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
       }
     });
     return () => { 
@@ -184,10 +194,11 @@ export default function Interview() {
     setIsExecuting(true); setOutput(''); setError(null);
     try {
       const res = await axios.post(`${BACKEND_URL}/api/execute/run`, {
-        source_code: sourceCode, language_id: languageId, stdin
+        source_code: sourceCode, language_id: languageId, stdin, problem: currentProblem
       });
       if (res.data.stderr) setError(res.data.stderr);
       else if (res.data.compile_output) setError(res.data.compile_output);
+      else if (res.data.status?.id > 3) setError(res.data.status.description || 'Execution failed.');
       else setOutput(res.data.stdout || res.data.message || 'Execution finished. No output.');
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to connect to execution server.');
@@ -228,7 +239,7 @@ export default function Interview() {
     }
   };
 
-  // ── Start secure mode (interviewer only) ──────────────────────────────────
+  // ── Start / Disable secure mode (interviewer only) ────────────────────────
   const handleActivateSecureMode = async (settingsFromModal) => {
     setShowSettings(false);
     const sid = await security.startSession(settingsFromModal);
@@ -242,6 +253,25 @@ export default function Interview() {
           settings: settingsFromModal
         });
       }
+    }
+  };
+
+  const handleDisableSecureMode = () => {
+    if (security.sessionId) {
+      security.unlockSession(security.sessionId);
+    }
+    setSecureMode(false);
+    setShowDashboard(false);
+    setShowViolationWarn(false);
+    setPendingToast(null);
+    setLastWarningScore(0);
+    setIsLocked(false);
+    if (socketRef.current) {
+      socketRef.current.emit('secure-mode-changed', {
+        roomId,
+        enabled: false,
+        settings: null
+      });
     }
   };
 
@@ -308,6 +338,7 @@ export default function Interview() {
             security.unlockSession(security.sessionId);
             setIsLocked(false);
           }}
+          onDisableSecurity={handleDisableSecureMode}
           onClose={() => setShowDashboard(false)}
           settings={security.settings}
         />
@@ -410,13 +441,22 @@ export default function Interview() {
                 <Shield size={16} /> Enable Secure Mode
               </button>
             ) : (
-              <button
-                className="btn-secondary"
-                style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', borderColor: 'rgba(99,102,241,0.4)', color: 'var(--accent-primary)' }}
-                onClick={() => setShowDashboard(true)}
-              >
-                <Activity size={16} /> Security Dashboard
-              </button>
+              <>
+                <button
+                  className="btn-secondary"
+                  style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', borderColor: 'rgba(99,102,241,0.4)', color: 'var(--accent-primary)' }}
+                  onClick={() => setShowDashboard(true)}
+                >
+                  <Activity size={16} /> Security Dashboard
+                </button>
+                <button
+                  className="btn-secondary"
+                  style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', borderColor: 'rgba(239,68,68,0.4)', color: '#F87171', background: 'rgba(239,68,68,0.08)' }}
+                  onClick={handleDisableSecureMode}
+                >
+                  <ShieldOff size={16} /> Disable Secure Mode
+                </button>
+              </>
             )}
           </div>
         )}

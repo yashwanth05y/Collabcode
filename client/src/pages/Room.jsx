@@ -51,6 +51,8 @@ export default function Room() {
         setError(response.data.stderr);
       } else if (response.data.compile_output) {
         setError(response.data.compile_output);
+      } else if (response.data.status?.id > 3) {
+        setError(response.data.status.description || 'Execution failed.');
       } else {
         setOutput(response.data.stdout || response.data.message || 'Execution finished. No output.');
       }
