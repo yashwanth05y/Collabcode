@@ -2,18 +2,94 @@ const express = require('express');
 const router = express.Router();
 const axios = require('axios');
 const vm = require('vm');
+const { execFile } = require('child_process');
 const { prepareExecutableCode } = require('../utils/codeRunnerHarness');
 
+const PAIZA_LANGUAGES = {
+  71: 'python3',
+  63: 'javascript',
+  54: 'cpp',
+  62: 'java'
+};
+
 const WANDBOX_COMPILERS = {
-  71: { compiler: 'cpython-3.15.2' },        // Python 3
-  63: { compiler: 'nodejs-20.17.0' },        // JavaScript (Node.js)
-  54: { compiler: 'gcc-13.2.0', options: 'c++17' }, // C++17
-  62: { compiler: 'openjdk-jdk-22+36' }      // Java
+  71: { compiler: 'cpython-3.15.2' },              // Python 3
+  63: { compiler: 'nodejs-20.17.0' },              // JavaScript (Node.js)
+  54: { compiler: 'gcc-13.2.0', options: 'c++17' },// C++17
+  62: { compiler: 'openjdk-jdk-22+36' }            // Java
 };
 
 function normalizeJavaForWandbox(code) {
   // Wandbox compiles Java inside prog.java; non-public classes with main() run directly
   return code.replace(/\bpublic\s+(class|interface|enum|record)\s+([A-Za-z_]\w*)/g, '$1 $2');
+}
+
+async function executeViaPaiza(sourceCode, languageId, stdin) {
+  const language = PAIZA_LANGUAGES[Number(languageId)];
+  if (!language) {
+    throw new Error(`Unsupported language ID for Paiza: ${languageId}`);
+  }
+
+  const createRes = await axios.post(
+    'https://api.paiza.io/runners/create',
+    {
+      source_code: sourceCode,
+      language,
+      input: stdin || '',
+      api_key: 'guest',
+      longpoll: true,
+      longpoll_timeout: 10
+    },
+    {
+      timeout: 15000,
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'CollabCode/1.0'
+      }
+    }
+  );
+
+  const runnerId = createRes.data?.id;
+  if (!runnerId) {
+    throw new Error('Paiza did not return a runner id');
+  }
+
+  let statusData = createRes.data;
+  for (let i = 0; i < 10 && statusData.status !== 'completed'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 600));
+    const poll = await axios.get('https://api.paiza.io/runners/get_details', {
+      params: { id: runnerId, api_key: 'guest' },
+      timeout: 10000
+    });
+    statusData = poll.data;
+  }
+
+  if (statusData.status !== 'completed' || statusData.stdout === undefined) {
+    const details = await axios.get('https://api.paiza.io/runners/get_details', {
+      params: { id: runnerId, api_key: 'guest' },
+      timeout: 10000
+    });
+    statusData = details.data;
+  }
+
+  const compileErr = statusData.build_stderr || '';
+  const stderr = statusData.stderr || '';
+  const stdout = statusData.stdout || '';
+  const exitZero = Number(statusData.exit_code) === 0;
+  const ok = (statusData.result === 'success' || exitZero) && !compileErr && exitZero;
+
+  return {
+    stdout: stdout || null,
+    stderr: stderr || (!ok && !compileErr ? (statusData.build_result === 'failure' ? 'Build failed' : `Exited with code ${statusData.exit_code ?? 1}`) : null),
+    compile_output: compileErr || null,
+    message: null,
+    time: statusData.time || null,
+    memory: statusData.memory || null,
+    status: {
+      id: ok ? 3 : (compileErr ? 6 : 11),
+      description: ok ? 'Accepted' : (compileErr ? 'Compilation Error' : 'Runtime Error')
+    }
+  };
 }
 
 async function executeViaWandbox(sourceCode, languageId, stdin) {
@@ -34,7 +110,12 @@ async function executeViaWandbox(sourceCode, languageId, stdin) {
   if (cfg.options) payload.options = cfg.options;
 
   const response = await axios.post('https://wandbox.org/api/compile.json', payload, {
-    timeout: 20000
+    timeout: 15000,
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'User-Agent': 'Mozilla/5.0'
+    }
   });
   const d = response.data || {};
 
@@ -68,7 +149,7 @@ async function executePublicJudge0(source_code, language_id, stdin) {
       language_id: Number(language_id),
       stdin: stdin ? b64(stdin) : null
     },
-    { timeout: 12000 }
+    { timeout: 10000 }
   );
 
   let data = response.data;
@@ -174,6 +255,34 @@ function executeJavaScriptFallback(sourceCode) {
   };
 }
 
+function executeLocalPythonFallback(sourceCode, stdin) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      process.platform === 'win32' ? 'python' : 'python3',
+      ['-c', sourceCode],
+      { timeout: 5000, maxBuffer: 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err && err.code === 'ENOENT') {
+          return reject(new Error('python3 not installed on server'));
+        }
+        resolve({
+          stdout: stdout || null,
+          stderr: stderr || (err ? err.message : null),
+          compile_output: null,
+          message: null,
+          time: null,
+          memory: null,
+          status: { id: err ? 11 : 3, description: err ? 'Runtime Error' : 'Accepted (Server Python)' }
+        });
+      }
+    );
+    if (stdin) {
+      child.stdin.write(stdin);
+    }
+    child.stdin.end();
+  });
+}
+
 router.post('/run', async (req, res) => {
   try {
     const { source_code, language_id, stdin, problem } = req.body;
@@ -204,7 +313,15 @@ router.post('/run', async (req, res) => {
       }
     }
 
-    // 2. Primary free executor: Wandbox (Python, Node.js, C++, Java)
+    // 2. Primary cloud-friendly executor: Paiza.io (Python, JS, C++, Java)
+    try {
+      const paizaRes = await executeViaPaiza(codeToRun, language_id, stdinToRun);
+      return res.json(paizaRes);
+    } catch (paizaErr) {
+      console.warn('Paiza execution failed:', paizaErr.response?.status || paizaErr.message);
+    }
+
+    // 3. Secondary executor: Wandbox
     try {
       const wandboxRes = await executeViaWandbox(codeToRun, language_id, stdinToRun);
       return res.json(wandboxRes);
@@ -212,7 +329,7 @@ router.post('/run', async (req, res) => {
       console.warn('Wandbox execution failed:', wandboxErr.response?.status || wandboxErr.message);
     }
 
-    // 3. Secondary fallback: Public Judge0 CE
+    // 4. Tertiary fallback: Public Judge0 CE
     try {
       const publicRes = await executePublicJudge0(codeToRun, language_id, stdinToRun);
       return res.json(publicRes);
@@ -220,7 +337,7 @@ router.post('/run', async (req, res) => {
       console.warn('Public Judge0 fallback failed:', judge0Err.response?.status || judge0Err.message);
     }
 
-    // 4. Local Node VM fallback for JavaScript
+    // 5. Local server fallbacks for JS and Python
     if (Number(language_id) === 63) {
       try {
         return res.json(executeJavaScriptFallback(codeToRun));
@@ -231,6 +348,15 @@ router.post('/run', async (req, res) => {
           compile_output: null,
           status: { id: 11, description: 'Runtime Error' }
         });
+      }
+    }
+
+    if (Number(language_id) === 71) {
+      try {
+        const pyRes = await executeLocalPythonFallback(codeToRun, stdinToRun);
+        return res.json(pyRes);
+      } catch (pyErr) {
+        console.warn('Local Python fallback unavailable:', pyErr.message);
       }
     }
 
