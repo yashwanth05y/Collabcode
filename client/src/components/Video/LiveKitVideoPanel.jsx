@@ -107,11 +107,15 @@ export default function LiveKitVideoPanel({
           peerConnectionRef.current = pc;
           candidateQueueRef.current = [];
 
-          // Add local media tracks to peer connection
-          if (mediaStreamRef.current) {
-            mediaStreamRef.current.getTracks().forEach(track => {
+          // Add local media tracks (or recvonly fallback if camera/mic unavailable)
+          const localTracks = mediaStreamRef.current ? mediaStreamRef.current.getTracks() : [];
+          if (localTracks.length > 0) {
+            localTracks.forEach(track => {
               pc.addTrack(track, mediaStreamRef.current);
             });
+          } else {
+            pc.addTransceiver('audio', { direction: 'recvonly' });
+            pc.addTransceiver('video', { direction: 'recvonly' });
           }
 
           // Handle incoming remote tracks (Candidate or Interviewer)
@@ -243,8 +247,12 @@ export default function LiveKitVideoPanel({
           }
         });
 
-        // Join the video call signaling room
-        socket.emit('join-video-call', { roomId, username, role });
+        // Join the video call signaling room once connected
+        const joinCallRoom = () => {
+          socket.emit('join-video-call', { roomId, username, role });
+        };
+        socket.on('connect', joinCallRoom);
+        if (socket.connected) joinCallRoom();
 
       } catch (err) {
         console.error('Setup call error:', err);

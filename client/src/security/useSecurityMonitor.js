@@ -28,7 +28,7 @@ export function useSecurityMonitor({ interviewId, username, role, enabled }) {
 
   // ── Start session ────────────────────────────────────────────────────────────
   const startSession = useCallback(async (securitySettings) => {
-    if (!enabled || !interviewId) return null;
+    if (!interviewId) return null;
     try {
       const res = await axios.post(`${API}/api/security/session/start`, {
         interviewId,
@@ -50,7 +50,7 @@ export function useSecurityMonitor({ interviewId, username, role, enabled }) {
       sessionRef.current = fallback;
       return fallback;
     }
-  }, [enabled, interviewId, username, role]);
+  }, [interviewId, username, role]);
 
   // ── Connect socket ───────────────────────────────────────────────────────────
   useEffect(() => {

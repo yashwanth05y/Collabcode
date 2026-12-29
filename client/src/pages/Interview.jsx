@@ -75,6 +75,8 @@ export default function Interview() {
     role,
     enabled: secureMode && !!role,
   });
+  const securityRef = useRef(security);
+  securityRef.current = security;
 
   // ── Browser monitors (activated only when secure mode is ON and candidate) ─
   const browser = useBrowserMonitors({
@@ -119,21 +121,34 @@ export default function Interview() {
     }
   }, []);
 
-  // ── Existing socket (room-lock sync) ──────────────────────────────────────
+  // ── Existing socket (room-lock, question & secure-mode sync) ────────────────
   useEffect(() => {
     if (!role) return;
     const socket = io(BACKEND_URL);
     socketRef.current = socket;
-    socket.emit('join-room-presence', { roomId, username: `${username} (${role})`, color: '#6366f1' });
+    const joinPresence = () => {
+      socket.emit('join-room-presence', { roomId, username: `${username} (${role})`, color: '#6366f1' });
+    };
+    socket.on('connect', joinPresence);
+    if (socket.connected) joinPresence();
+
     socket.on('room-lock-changed', ({ isLocked: s }) => setIsLocked(s));
     socket.on('interview-question-updated', (updatedProblem) => {
       if (updatedProblem && updatedProblem.title) {
         setCurrentProblem(updatedProblem);
       }
     });
+    socket.on('secure-mode-changed', async ({ enabled, settings }) => {
+      if (enabled && role === 'candidate') {
+        const sid = await securityRef.current.startSession(settings || {});
+        if (sid) setSecureMode(true);
+      }
+    });
     return () => { 
+      socket.off('connect', joinPresence);
       socket.off('room-lock-changed'); 
       socket.off('interview-question-updated');
+      socket.off('secure-mode-changed');
       socket.disconnect(); 
     };
   }, [roomId, role, username]);
@@ -220,6 +235,13 @@ export default function Interview() {
     if (sid) {
       security.updateSettings(settingsFromModal);
       setSecureMode(true);
+      if (socketRef.current) {
+        socketRef.current.emit('secure-mode-changed', {
+          roomId,
+          enabled: true,
+          settings: settingsFromModal
+        });
+      }
     }
   };
 

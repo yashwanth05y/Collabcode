@@ -14,7 +14,11 @@ export default function ChatPanel({ roomId, username }) {
     const newSocket = io(BACKEND_URL);
     setSocket(newSocket);
 
-    newSocket.emit('join-room-presence', { roomId, username, color: '#ffffff' });
+    const joinChatRoom = () => {
+      newSocket.emit('join-room-presence', { roomId, username, color: '#ffffff' });
+    };
+    newSocket.on('connect', joinChatRoom);
+    if (newSocket.connected) joinChatRoom();
 
     // Listen for chat messages
     newSocket.on('chat-message', (data) => {
@@ -29,6 +33,7 @@ export default function ChatPanel({ roomId, username }) {
     });
 
     return () => {
+      newSocket.off('connect', joinChatRoom);
       newSocket.off('chat-message');
       newSocket.off('user-joined');
       newSocket.disconnect();

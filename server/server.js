@@ -9,11 +9,33 @@ require('dotenv').config();
 const app = express();
 const server = http.createServer(app);
 
+const configuredOrigins = (process.env.FRONTEND_URL || '')
+  .split(',')
+  .map(o => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+const isAllowedOrigin = (origin) => {
+  if (!origin) return true;
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  if (configuredOrigins.includes(cleanOrigin)) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(cleanOrigin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.netlify\.app$/i.test(cleanOrigin)) return true;
+  return false;
+};
+
+const corsOriginHandler = (origin, callback) => {
+  if (isAllowedOrigin(origin)) {
+    return callback(null, true);
+  }
+  return callback(new Error(`CORS blocked for origin: ${origin}`));
+};
+
 // Initialize Socket.io
 const io = new Server(server, {
   cors: {
-    origin: process.env.FRONTEND_URL || '*',
-    methods: ['GET', 'POST']
+    origin: corsOriginHandler,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    credentials: true
   }
 });
 
@@ -27,7 +49,7 @@ registerSecuritySocket(io);
 
 // Middleware
 app.use(cors({
-  origin: process.env.FRONTEND_URL || '*',
+  origin: corsOriginHandler,
   credentials: true
 }));
 app.use(express.json());
@@ -50,9 +72,10 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'Platform is running perfectly!' });
 });
 
-// In-memory room state for questions and locks
+// In-memory room state for questions, locks, and secure mode
 const roomQuestions = new Map();
 const roomLocks = new Map();
+const roomSecureModes = new Map();
 
 // Socket.io standard connection handling for Custom Events (Presence, Chat)
 io.on('connection', (socket) => {
@@ -69,6 +92,9 @@ io.on('connection', (socket) => {
     }
     if (roomLocks.has(roomId)) {
       socket.emit('room-lock-changed', { isLocked: roomLocks.get(roomId) });
+    }
+    if (roomSecureModes.has(roomId)) {
+      socket.emit('secure-mode-changed', roomSecureModes.get(roomId));
     }
 
     // Broadcast to others in the room
@@ -106,6 +132,11 @@ io.on('connection', (socket) => {
 
   socket.on('timer-action', ({ roomId, action, timeLeft }) => {
     socket.to(`presence-${roomId}`).emit('timer-updated', { action, timeLeft });
+  });
+
+  socket.on('secure-mode-changed', ({ roomId, enabled, settings }) => {
+    roomSecureModes.set(roomId, { enabled, settings });
+    socket.to(`presence-${roomId}`).emit('secure-mode-changed', { enabled, settings });
   });
 
   // ── WebRTC Video Call Signaling Handlers ───────────────────────
@@ -167,12 +198,12 @@ io.on('connection', (socket) => {
 });
 
 // Connect to MongoDB gracefully
-mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 2000 })
+mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 })
   .then(() => {
     console.log('Connected to MongoDB');
   })
   .catch(err => {
-    console.warn('⚠️ MongoDB connection failed (serverSelectionTimeout). Launching in IN-MEMORY MOCK mode.');
+    console.warn('⚠️ MongoDB connection failed:', err.message, 'Launching in IN-MEMORY MOCK mode.');
   });
 
 // Always listen regardless of DB state
