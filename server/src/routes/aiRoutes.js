@@ -54,10 +54,10 @@ router.post('/evaluate', async (req, res) => {
 
     const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
     const candidateModels = [...new Set([
-      process.env.GEMINI_MODEL,
-      'gemini-2.5-flash',
-      'gemini-flash-latest',
-      'gemini-3.8-flash'
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'gemini-3-flash-preview',
+      process.env.GEMINI_MODEL
     ].filter(Boolean))];
 
     const prompt = `
@@ -89,9 +89,15 @@ Where "score" is an integer from 0 to 10.
       try {
         const model = genAI.getGenerativeModel({
           model: modelName,
-          generationConfig: { responseMimeType: 'application/json' }
+          generationConfig: {
+            responseMimeType: 'application/json',
+            maxOutputTokens: 450
+          }
         });
-        const result = await model.generateContent(prompt);
+        const result = await Promise.race([
+          model.generateContent(prompt),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Model timeout')), 8000))
+        ]);
         const outputText = result.response.text();
         const reportData = parseEvaluationJson(outputText);
         return res.json({

@@ -290,6 +290,27 @@ export default function AuthModal({ isOpen, onClose, initialMode = 'login', onAu
             </button>
           )}
 
+          {/* Quick Google Demo fallback link in case OAuth origin/consent is blocked */}
+          {googleClientId && (
+            <div style={{ textAlign: 'center', marginTop: '0.45rem' }}>
+              <button
+                type="button"
+                onClick={handleDemoGoogleLogin}
+                disabled={loading}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#94A3B8',
+                  fontSize: '0.72rem',
+                  cursor: 'pointer',
+                  textDecoration: 'underline'
+                }}
+              >
+                Google authorization blocked? Use Instant Google Demo
+              </button>
+            </div>
+          )}
+
           {/* Setup info or Instant Demo Google Login */}
           {googleSetupNotice && !googleClientId && (
             <div style={{
